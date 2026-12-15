@@ -20,6 +20,29 @@ Windows 上的微信新消息**桌面弹窗通知**。点一下就唤出微信�
 
 ![设置](docs/screenshot-settings.png)
 
+## 下载
+
+| 版本 | 文件 | 适用 |
+|---|---|---|
+| v1.0.0 | `WechatNotify-1.0.0-x64.exe` | Windows 10 / 11 **x64**，免安装单文件，双击即用 |
+
+- Releases 页：<https://github.com/veacon/WechatNotify/releases/latest>
+- **国内加速**（GitHub 直连慢时用这个）：
+
+```
+https://ghfast.top/https://github.com/veacon/WechatNotify/releases/download/v1.0.0/WechatNotify-1.0.0-x64.exe
+```
+
+备用加速前缀（把上面 `ghfast.top` 换成任意一个即可）：
+
+```
+https://gh-proxy.com/https://github.com/...
+https://ghproxy.net/https://github.com/...
+https://gh.llkk.cc/https://github.com/...
+```
+
+> 单文件 exe 首次启动要解包 4~5 秒，之后常驻托盘；不写系统目录，删掉 exe 即可卸载（记得先在托盘退出）。
+
 ## 功能
 
 | 项目 | 说明 |

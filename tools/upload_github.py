@@ -23,6 +23,7 @@ SKIP_DIRS = {".git", ".venv", "build", "dist", "screenshots", "__pycache__", ".i
 SKIP_NAMES = {
     "gen_assets.py", "@AutomationLog.txt", "demo_toast.png",
     "config.json", "known_groups.json", "gate_cache.json",
+    "使用说明.md",
 }
 SKIP_SUFFIX = {".spec", ".pyc", ".pyo", ".exe", ".pdb", ".log"}
 SKIP_REL = {"assets/icon_raw.png"}
