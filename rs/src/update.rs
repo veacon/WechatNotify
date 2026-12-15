@@ -114,7 +114,7 @@ fn newer(remote: &str, local: &str) -> bool {
 pub fn check(hwnd: HWND) {
     let _ = hwnd;
     std::thread::spawn(|| {
-        let local = env!("CARGO_PKG_VERSION");
+        let local = crate::winutil::ver_str();
         let cfg = crate::config::Config::load();
         // 先按设置里的加速前缀试，再走直连与备用镜像
         let mut order: Vec<String> = Vec::new();

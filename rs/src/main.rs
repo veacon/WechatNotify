@@ -64,7 +64,7 @@ fn main() {
     }
 
     let cfg = Rc::new(RefCell::new(Config::load()));
-    log(&format!("启动，托盘就绪，版本 {}", env!("CARGO_PKG_VERSION")));
+    log(&format!("启动，托盘就绪，版本 {}", winutil::ver_str()));
 
     let run_test = args.iter().any(|a| a == "--test");
     let open_settings = args.iter().any(|a| a == "--settings");

@@ -2,7 +2,7 @@
 
 Windows 上的微信新消息桌面提醒。直接读取正在运行的微信会话列表，来消息时在屏幕右上角弹出 macOS 风格的卡片，点一下就能跳到微信。
 
-**纯 Rust 实现，单文件 333 KB，无需安装任何运行库。**
+**纯 Rust 实现，单文件 352 KB，无需安装任何运行库。**
 
 ![卡片](docs/screenshot-toast.png)
 
@@ -75,7 +75,7 @@ Windows 上的微信新消息桌面提醒。直接读取正在运行的微信会
 - 分层窗口（`WS_EX_LAYERED` + `UpdateLayeredWindow`）实现带阴影和圆角的卡片，阴影与轮廓用 2 倍超采样绘制后缩回，边缘没有锯齿
 - GDI+ 向带 alpha 的位图画文字会把 alpha 弄脏，所以采用两遍渲染：内容画在不透明位图上，另画一张 alpha 蒙版，最后逐像素合成
 - 微信会话读取走 `IUIAutomation` + `RawViewWalker`，需要先激活微信的 `QAccessible` 门字节
-- 体积靠 `opt-level="z"` + LTO + `codegen-units=1` + `panic="abort"` + strip 压到 333 KB
+- 体积靠 `opt-level="z"` + LTO + `codegen-units=1` + `panic="abort"` + strip 压到 352 KB
 
 ## 从源码构建
 
@@ -113,18 +113,21 @@ rs/src/
   icon.rs      程序化绘制托盘图标
   winutil.rs   杂项 Win32 封装
 installer/setup.iss   安装包脚本（三架构参数化）
+  res/app.rc           图标与版本信息（rc.exe 编译成 app.res，build.rs 链接进 exe）
 ```
 
 ## 更新日志
 
 ### v1.0 (2026-12-15)
 
-- Rust 重写，体积从 52.2 MB 降到 333 KB
+- Rust 重写，体积从 52.2 MB 降到 352 KB
 - 卡片改为 macOS 通知风格：连续曲率圆角、更细的阴影、更弱的字号层级
 - 设置面板改为两列布局，去掉风格切换（统一 macOS 风格）
 - 修复：设置修改不即时生效、弹窗闪烁、条间距填 0 仍有空隙、卡片淡入半透明
 - 提供 x64 / x86 / ARM64 三种架构的安装包与免安装版
+- exe 内嵌图标与版本信息（文件属性里显示「微信通知 1.0」）
 
 ## License
 
 MIT
+

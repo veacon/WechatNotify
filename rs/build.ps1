@@ -4,13 +4,26 @@ param(
     [string[]]$CargoArgs = @('build', '--release')
 )
 
-$vcvars = 'C:\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
-if (-not (Test-Path $vcvars)) {
-    $vcvars = (Get-ChildItem 'C:\BuildTools\VC\Auxiliary\Build\vcvars64.bat' -ErrorAction SilentlyContinue).FullName
+# 按 --target 自动选 MSVC 环境
+$joined = ($CargoArgs -join ' ').ToLower()
+$buildDir = 'C:\BuildTools\VC\Auxiliary\Build'
+if ($joined -match 'i686-pc-windows-msvc') {
+    $vcvars = Join-Path $buildDir 'vcvars32.bat'
+    $vcArgs = ''
+} elseif ($joined -match 'aarch64-pc-windows-msvc') {
+    $vcvars = Join-Path $buildDir 'vcvarsall.bat'
+    $vcArgs = 'amd64_arm64'
+} else {
+    $vcvars = Join-Path $buildDir 'vcvars64.bat'
+    $vcArgs = ''
 }
-if (-not (Test-Path $vcvars)) { throw "找不到 vcvars64.bat，MSVC 未正确安装" }
+if (-not (Test-Path $vcvars)) { throw "找不到 $vcvars，MSVC 未正确安装" }
 
-$envDump = cmd /c "`"$vcvars`" >nul 2>&1 && set"
+$envDump = if ($vcArgs) {
+    cmd /c "`"$vcvars`" $vcArgs >nul 2>&1 && set"
+} else {
+    cmd /c "`"$vcvars`" >nul 2>&1 && set"
+}
 foreach ($line in $envDump) {
     if ($line -match '^([^=]+)=(.*)$') {
         $name = $matches[1]

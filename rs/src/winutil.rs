@@ -19,6 +19,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ShowWindow, SwitchToThisWindow, SW_RESTORE, SW_SHOW,
 };
 
+/// 对外展示的版本号：去掉 semver 末尾的 .0，1.0.0 -> 1.0
+pub fn ver_str() -> &'static str {
+    let mut s = env!("CARGO_PKG_VERSION");
+    while let Some(p) = s.strip_suffix(".0") {
+        if !p.contains('.') {
+            break;
+        }
+        s = p;
+    }
+    s
+}
+
 pub fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
