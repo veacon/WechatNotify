@@ -248,9 +248,10 @@ unsafe fn run_loop(tx: Sender<Card>) {
     let mut last: HashMap<String, Row> = HashMap::new();
     let mut known_groups: HashSet<String> = load_groups();
     let mut recent: VecDeque<(String, Instant)> = VecDeque::new();
-    let mut last_notify = Instant::now() - Duration::from_secs(10);
+    let mut last_notify: HashMap<String, Instant> = HashMap::new();
     let mut known_contacts: HashSet<String> = HashSet::new();
     let mut first_round = true;
+    let mut last_warm = Instant::now();
 
     loop {
         let c = Config::load();
@@ -313,7 +314,34 @@ unsafe fn run_loop(tx: Sender<Card>) {
             save_groups(&known_groups);
             first_round = false;
             log(&format!("已读到 {} 个会话（基线）", rows.len()));
+            // 启动时预热头像，顺手把抓不到的原因写进日志
+            let (mut ok, mut miss) = (0, 0);
+            for (idx, r) in rows.iter().enumerate().take(8) {
+                match capture_avatar(hwnd, &cells, idx, &r.contact) {
+                    Some(_) => ok += 1,
+                    None => miss += 1,
+                }
+            }
+            log(&format!("头像缓存就绪 {ok} 个，未取到 {miss} 个"));
             continue;
+        }
+
+        // 微信窗口可见时慢慢把缺的头像补齐（每次最多 2 个，不拖慢轮询）
+        if last_warm.elapsed().as_secs() >= 30 {
+            last_warm = Instant::now();
+            let mut done = 0;
+            for (idx, r) in rows.iter().enumerate() {
+                if done >= 2 {
+                    break;
+                }
+                if r.contact.is_empty() || crate::avatar::avatar_path(&r.contact).exists() {
+                    continue;
+                }
+                done += 1;
+                if let Some(p) = capture_avatar(hwnd, &cells, idx, &r.contact) {
+                    log(&format!("补抓头像 {} -> {}", r.contact, p));
+                }
+            }
         }
 
         for (idx, r) in rows.iter().enumerate() {
@@ -321,19 +349,28 @@ unsafe fn run_loop(tx: Sender<Card>) {
             let mut fresh = match prev {
                 None => r.unread > 0 && idx <= 3,
                 Some(p) => {
-                    let msg_changed = r.message.trim() != p.message.trim();
-                    let time_changed =
-                        !r.time.is_empty() && !p.time.is_empty() && r.time != p.time;
-                    let grew = r.unread > p.unread && p.unread > 0;
-                    r.unread > 0 && (msg_changed || time_changed || grew)
+                    // 上次无未读、这次有未读，一定是新消息
+                    if p.unread == 0 && r.unread > 0 {
+                        true
+                    } else {
+                        let msg_changed = r.message.trim() != p.message.trim();
+                        let time_changed =
+                            !r.time.is_empty() && !p.time.is_empty() && r.time != p.time;
+                        let grew = r.unread > p.unread && p.unread > 0;
+                        r.unread > 0 && (msg_changed || time_changed || grew)
+                    }
                 }
             };
             // 学习群聊
             if r.sender.is_some() && known_groups.insert(r.contact.clone()) {
                 save_groups(&known_groups);
             }
-            if fresh && last_notify.elapsed().as_millis() < COOLDOWN_MS {
-                fresh = false;
+            if fresh {
+                if let Some(t) = last_notify.get(&r.contact) {
+                    if t.elapsed().as_millis() < COOLDOWN_MS {
+                        fresh = false;
+                    }
+                }
             }
             if fresh {
                 let is_group = r.sender.is_some() || known_groups.contains(&r.contact);
@@ -341,6 +378,10 @@ unsafe fn run_loop(tx: Sender<Card>) {
                     || (ignore_groups && is_group)
                     || c.should_ignore(&r.contact);
                 if skip {
+                    log(&format!(
+                        "跳过 {}：group={} muted={}",
+                        r.contact, is_group, r.muted
+                    ));
                     fresh = false;
                 }
             }
@@ -354,7 +395,7 @@ unsafe fn run_loop(tx: Sender<Card>) {
                 }
             }
             if fresh {
-                last_notify = Instant::now();
+                last_notify.insert(r.contact.clone(), Instant::now());
                 let avatar = capture_avatar(hwnd, &cells, idx, &r.contact);
                 let card = Card {
                     contact: r.contact.clone(),

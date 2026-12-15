@@ -15,7 +15,7 @@
 #endif
 
 #define AppName "微信通知"
-#define AppVer "1.0"
+#define AppVer "1.1"
 #define AppPub "veacon"
 #define AppExe "WechatNotify.exe"
 

@@ -240,6 +240,93 @@ pub fn avatar_path(contact: &str) -> std::path::PathBuf {
     dir.join(format!("{:08x}.png", crate::card::crc32(contact)))
 }
 
+/// 单次尝试：抠图并写缓存
+fn try_grab(
+    cell: &IUIAutomationElement,
+    contact: &str,
+    path: &std::path::Path,
+    verbose: bool,
+) -> Option<String> {
+    macro_rules! fail {
+        ($($a:tt)*) => {{
+            if verbose {
+                crate::config::log(&format!($($a)*));
+            }
+            return None;
+        }};
+    }
+    let rect = match unsafe { cell.CurrentBoundingRectangle() } {
+        Ok(r) => r,
+        Err(e) => fail!("头像失败 {}: 取行矩形出错 {e}", contact),
+    };
+    let row_h = (rect.bottom - rect.top) as usize;
+    if row_h <= 20 {
+        fail!("头像失败 {}: 行高异常 {}", contact, row_h);
+    }
+    let hwnd = crate::winutil::find_wechat_hwnd();
+    if hwnd.0.is_null() {
+        fail!("头像失败 {}: 找不到微信窗口", contact);
+    }
+    // 最小化时 UIA 行矩形和窗口矩形都不可靠，直接放弃，等窗口可见时再补抓
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) }.as_bool() {
+        fail!("头像失败 {}: 微信窗口最小化", contact);
+    }
+    let (wl, wt, _, wb) = crate::winutil::window_rect(hwnd);
+    // 行可能被窗口上下边裁掉一部分，用可见部分
+    let vis_top = rect.top.max(wt);
+    let vis_bottom = rect.bottom.min(wb);
+    let visible_h = vis_bottom - vis_top;
+    if visible_h < (row_h as f32 * 0.55) as i32 || visible_h < 24 {
+        fail!(
+            "头像失败 {}: 行被截断 visible={} row_h={}",
+            contact, visible_h, row_h
+        );
+    }
+    let (w, h, bits) = match grab_window(hwnd) {
+        Some(v) => v,
+        None => fail!("头像失败 {}: 抓窗口画面失败", contact),
+    };
+    let stride = w * 4;
+    let x0 = (rect.left - wl).max(0) as usize;
+    let y0 = (vis_top - wt).max(0) as usize;
+    if x0 >= w || y0 >= h {
+        fail!("头像失败 {}: 行位置在窗口外", contact);
+    }
+    let sh = (visible_h as usize).min(h - y0);
+    let sw = 64usize.min(w - x0);
+    let (bx, by, bs) = match detect_square(&bits, stride, x0, y0, sw, sh) {
+        Some(v) => v,
+        None => {
+            // 兜底：微信 4.x 行高 73 → 头像 44、左边距 12、垂直居中
+            let sc = row_h as f32 / 73.0;
+            let s = ((44.0 * sc).round() as usize).max(20).min(sh);
+            let bxx = ((12.0 * sc).round() as usize).min(sw.saturating_sub(s));
+            let byy = (sh.saturating_sub(s)) / 2;
+            (bxx, byy, s)
+        }
+    };
+    if bs < 20 || by + bs > sh {
+        fail!("头像失败 {}: 方块范围异常 bs={} by={} sh={}", contact, bs, by, sh);
+    }
+    let mut small = resize_area(&bits, stride, x0 + bx, y0 + by, bs, bs, 96);
+    // 全黑/全白说明窗口没渲染出来，别把空白写进缓存
+    let mut mn = 255u8;
+    let mut mx = 0u8;
+    for c in small.chunks_exact(4) {
+        mx = mx.max(c[0]).max(c[1]).max(c[2]);
+        mn = mn.min(c[0]).min(c[1]).min(c[2]);
+    }
+    if (mx as i32 - mn as i32) < 24 {
+        fail!("头像失败 {}: 抓到空白画面", contact);
+    }
+    round_alpha(&mut small, 96, 12.0);
+    if crate::gdiplus::save_bgra_png(&path.display().to_string(), 96, 96, &mut small) {
+        Some(path.display().to_string())
+    } else {
+        fail!("头像失败 {}: 保存 PNG 失败", contact);
+    }
+}
+
 /// 抠出某个会话行的头像，返回缓存 PNG 路径
 pub fn grab(cell: &IUIAutomationElement, contact: &str) -> Option<String> {
     if contact.is_empty() {
@@ -249,48 +336,14 @@ pub fn grab(cell: &IUIAutomationElement, contact: &str) -> Option<String> {
     if path.exists() {
         return Some(path.display().to_string());
     }
-    let rect = unsafe { cell.CurrentBoundingRectangle().ok()? };
-    let row_h = (rect.bottom - rect.top) as usize;
-    if row_h <= 20 {
-        return None;
-    }
-    let hwnd = crate::winutil::find_wechat_hwnd();
-    if hwnd.0.is_null() {
-        return None;
-    }
-    let (wl, wt, _, wb) = crate::winutil::window_rect(hwnd);
-    let visible_h = rect.bottom.min(wb) - rect.top.max(wt);
-    if (visible_h as f32) < row_h as f32 * 0.85 {
-        return None; // 行被窗口截断，避免抓到黑边
-    }
-    let (w, h, bits) = grab_window(hwnd)?;
-    let stride = w * 4;
-    let x0 = (rect.left - wl).max(0) as usize;
-    let y0 = (rect.top - wt).max(0) as usize;
-    if x0 >= w || y0 >= h {
-        return None;
-    }
-    let sh = row_h.min(h - y0);
-    let sw = 64usize.min(w - x0);
-    let (bx, by, bs) = match detect_square(&bits, stride, x0, y0, sw, sh) {
-        Some(v) => v,
-        None => {
-            // 兜底：微信 4.x 行高 73 → 头像 44、左边距 12、垂直居中
-            let sc = row_h as f32 / 73.0;
-            let s = ((44.0 * sc).round() as usize).max(20).min(sh);
-            let bxx = ((12.0 * sc).round() as usize).min(sw.saturating_sub(s));
-            let byy = (sh - s) / 2;
-            (bxx, byy, s)
+    // 微信偶尔会一瞬间重绘/滚动，重试两次再放弃
+    for attempt in 0..3 {
+        if let Some(p) = try_grab(cell, contact, &path, attempt == 2) {
+            return Some(p);
         }
-    };
-    if bs < 20 {
-        return None;
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
     }
-    let mut small = resize_area(&bits, stride, x0 + bx, y0 + by, bs, bs, 96);
-    round_alpha(&mut small, 96, 12.0);
-    if crate::gdiplus::save_bgra_png(&path.display().to_string(), 96, 96, &mut small) {
-        Some(path.display().to_string())
-    } else {
-        None
-    }
+    None
 }

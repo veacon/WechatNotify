@@ -14,6 +14,10 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW,
 };
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(uperiod: u32) -> u32;
+}
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::card::Card;
@@ -111,7 +115,9 @@ pub fn run(cfg: Rc<RefCell<Config>>, run_test: bool, open_settings: bool) -> i32
 
     add_tray(hwnd, tray.as_ref().map(|h| *h).unwrap_or_default());
     unsafe {
-        SetTimer(hwnd, TIMER_TICK, 33, None);
+        // 1ms 定时器精度：否则系统按 15.6ms 对齐，动画帧间隔会在 16/31ms 之间跳
+    let _ = timeBeginPeriod(1);
+    SetTimer(hwnd, TIMER_TICK, 8, None);
     }
     log("微信通知已启动");
 
@@ -428,3 +434,5 @@ pub fn restyle() {
         app.manager.place(true);
     });
 }
+
+

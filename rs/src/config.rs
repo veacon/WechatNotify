@@ -107,33 +107,25 @@ impl Config {
     pub fn set_bool(&mut self, k: &str, v: bool) { self.set(k, serde_json::json!(v)); }
     pub fn set_str(&mut self, k: &str, v: &str) { self.set(k, serde_json::json!(v)); }
 
-    /// 自定义弹出位置 [x, y]（卡片本体左上角）
-    pub fn toast_pos(&self) -> Option<(i32, i32)> {
-        let v = self.value.get("toast_pos")?;
-        let arr = v.as_array()?;
-        if arr.len() != 2 {
-            return None;
-        }
-        Some((arr[0].as_i64()? as i32, arr[1].as_i64()? as i32))
-    }
-
-    pub fn set_toast_pos(&mut self, pos: Option<(i32, i32)>) {
-        let v = match pos {
-            Some((x, y)) => serde_json::json!([x, y]),
-            None => serde_json::Value::Null,
-        };
-        self.set("toast_pos", v);
-    }
-
     // ---- 常用取值
     pub fn width(&self) -> i32 { self.i32_of("toast_width", 320).clamp(240, 900) }
     pub fn height(&self) -> i32 { self.i32_of("toast_height", 72).clamp(64, 260) }
     pub fn radius(&self) -> f32 { self.f32_of("toast_radius", 16.0).clamp(0.0, 40.0) }
-    pub fn avatar_radius(&self) -> f32 { self.f32_of("toast_avatar_radius", 6.0).clamp(0.0, 24.0) }
+    pub fn avatar_radius(&self) -> f32 { self.f32_of("toast_avatar_radius", 7.0).clamp(0.0, 24.0) }
     pub fn duration(&self) -> i32 { self.i32_of("toast_duration", 5).clamp(1, 60) }
     pub fn max_stack(&self) -> i32 { self.i32_of("toast_max_stack", 4).clamp(1, 12) }
-    pub fn gap(&self) -> i32 { self.i32_of("toast_gap", 0).clamp(0, 60) }
-    pub fn corner(&self) -> String { self.str_of("toast_corner", "top_right") }
+    pub fn gap(&self) -> i32 { self.i32_of("toast_gap", 11).clamp(0, 60) }
+
+    /// 弹出位置：top_left / top_right / bottom_left / bottom_right
+    pub fn corner(&self) -> String {
+        let c = self.str_of("toast_corner", "top_right");
+        match c.as_str() {
+            "top_left" | "top_right" | "bottom_left" | "bottom_right" => c,
+            _ => "top_right".to_string(),
+        }
+    }
+    pub fn corner_at_left(&self) -> bool { self.corner().ends_with("left") }
+    pub fn corner_at_top(&self) -> bool { self.corner().starts_with("top") }
 
     /// 0 = 微信风格，1 = macOS 通知风格
     pub fn theme(&self) -> i32 { self.i32_of("toast_theme", 0).clamp(0, 1) }

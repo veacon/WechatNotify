@@ -12,7 +12,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBRUSH, HGDIOBJ,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBRUSH, HDC, HGDIOBJ,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
@@ -91,6 +91,26 @@ pub struct ToastState {
     pub y: i32,
     pub alpha: u8,
     pub bitmap: Option<Bitmap>,
+    /// 复用的分层窗口 DIB：每帧只改透明度/位置，不再重建 DC 与位图
+    dc: isize,
+    dib: isize,
+    dib_bits: *mut std::ffi::c_void,
+    dib_w: u32,
+    dib_h: u32,
+    dirty: bool,
+}
+
+impl Drop for ToastState {
+    fn drop(&mut self) {
+        unsafe {
+            if self.dib != 0 {
+                let _ = DeleteObject(HGDIOBJ(self.dib as *mut _));
+            }
+            if self.dc != 0 {
+                let _ = DeleteDC(HDC(self.dc as *mut _));
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -177,8 +197,9 @@ pub fn create_toast(card: Card, style: ToastStyle, preview: bool) -> Option<&'st
     let rect = work_area();
     let w = style.win_w();
     let h = style.win_h();
-    let x = rect.right - w - 4;
-    let y = rect.top + 4;
+    let corner = crate::config::Config::load().corner();
+    let x = if corner.ends_with("left") { rect.left + 4 } else { rect.right - w - 4 };
+    let y = if corner.starts_with("top") { rect.top + 4 } else { rect.bottom - h - 4 };
 
     let st = Box::new(ToastState {
         hwnd: HWND::default(),
@@ -195,6 +216,12 @@ pub fn create_toast(card: Card, style: ToastStyle, preview: bool) -> Option<&'st
         y,
         alpha: 255,
         bitmap: None,
+        dc: 0,
+        dib: 0,
+        dib_bits: std::ptr::null_mut(),
+        dib_w: 0,
+        dib_h: 0,
+        dirty: true,
     });
     let ptr = Box::into_raw(st);
 
@@ -248,6 +275,7 @@ impl ToastState {
         };
         if let Some(bmp) = card::render(family(), style, &self.card, self.hover) {
             self.bitmap = Some(bmp);
+            self.dirty = true;
         }
         self.present();
     }
@@ -269,12 +297,7 @@ impl ToastState {
     }
 
     pub fn apply_pos(&mut self) {
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd, HWND_TOPMOST, self.x, self.y, 0, 0,
-                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            );
-        }
+        // UpdateLayeredWindow 会同时搬动窗口，不必再单独 SetWindowPos（两处都做会让位置和内容不同步，看着像抖）
         self.present();
     }
 
@@ -295,7 +318,7 @@ impl ToastState {
             tx: x as f32,
             ty: y as f32,
             t0: Instant::now(),
-            dur: 260.0,
+            dur: 280.0,
             fade_in: true,
             close_after: false,
         });
@@ -324,7 +347,7 @@ impl ToastState {
                 tx: x as f32,
                 ty: y as f32,
                 t0: Instant::now(),
-                dur: 200.0,
+                dur: 220.0,
                 fade_in: false,
                 close_after: false,
             });
@@ -351,10 +374,12 @@ impl ToastState {
             tx: (x + 60) as f32,
             ty: y as f32,
             t0: Instant::now(),
-            dur: 200.0,
+            dur: 220.0,
             fade_in: false,
             close_after: true,
         });
+        // 立刻推一帧，避免第一帧要等到下一个 timer 才动
+        self.present();
     }
 
     /// 主循环每帧调用：推进动画，返回是否请求销毁
@@ -366,10 +391,11 @@ impl ToastState {
             (a.fx + (a.tx - a.fx) * e).round() as i32,
             (a.fy + (a.ty - a.fy) * e).round() as i32,
         );
+        // 透明度也走缓动，线性淡入会有一下「突然冒出来」的顿感
         self.alpha = if a.fade_in {
-            (t * 255.0) as u8
+            (e * 255.0) as u8
         } else if a.close_after {
-            ((1.0 - t) * 255.0) as u8
+            ((1.0 - e) * 255.0) as u8
         } else {
             255
         };
@@ -377,7 +403,7 @@ impl ToastState {
         let close_after = a.close_after;
         self.x = nx;
         self.y = ny;
-        self.apply_pos();
+        self.present();
         if done {
             self.anim = None;
             if close_after {
@@ -390,44 +416,76 @@ impl ToastState {
     fn present(&mut self) {
         let Some(bmp) = &self.bitmap else { return };
         unsafe {
-            let screen = GetDC(None);
-            let mem = CreateCompatibleDC(screen);
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: bmp.width as i32,
-                    biHeight: -(bmp.height as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-            if let Ok(hbmp) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-                if !bits.is_null() {
-                    // GDI+ 在预乘位图上画出的就是预乘数据，可直接给 UpdateLayeredWindow
-                    std::ptr::copy_nonoverlapping(bmp.pixels.as_ptr(), bits as *mut u8, bmp.pixels.len());
+            // 尺寸变了才重建 DIB，其余帧只复用
+            if self.dib == 0 || self.dib_w != bmp.width || self.dib_h != bmp.height {
+                if self.dib != 0 {
+                    let _ = DeleteObject(HGDIOBJ(self.dib as *mut _));
+                    self.dib = 0;
                 }
-                let old = SelectObject(mem, HGDIOBJ(hbmp.0));
-                let mut pt_dst = POINT { x: self.x, y: self.y };
-                let size = SIZE { cx: bmp.width as i32, cy: bmp.height as i32 };
-                let pt_src = POINT { x: 0, y: 0 };
-                let blend = BLENDFUNCTION {
-                    BlendOp: 0,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: self.alpha,
-                    AlphaFormat: 1,
+                if self.dc != 0 {
+                    let _ = DeleteDC(HDC(self.dc as *mut _));
+                    self.dc = 0;
+                }
+                let screen = GetDC(None);
+                let mem = CreateCompatibleDC(screen);
+                let bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: bmp.width as i32,
+                        biHeight: -(bmp.height as i32),
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
                 };
-                let _ = UpdateLayeredWindow(
-                    self.hwnd, screen, Some(&pt_dst), Some(&size), mem,
-                    Some(&pt_src), COLORREF(0), Some(&blend), ULW_ALPHA,
-                );
-                SelectObject(mem, old);
-                let _ = DeleteObject(HGDIOBJ(hbmp.0));
+                let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+                let hbmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+                    .unwrap_or_default();
+                ReleaseDC(None, screen);
+                if hbmp.0.is_null() || bits.is_null() {
+                    let _ = DeleteDC(mem);
+                    return;
+                }
+                SelectObject(mem, HGDIOBJ(hbmp.0));
+                self.dc = mem.0 as isize;
+                self.dib = hbmp.0 as isize;
+                self.dib_bits = bits;
+                self.dib_w = bmp.width;
+                self.dib_h = bmp.height;
+                self.dirty = true;
             }
-            let _ = DeleteDC(mem);
+            if self.dirty {
+                // GDI+ 在预乘位图上画出的就是预乘数据，可直接给 UpdateLayeredWindow
+                std::ptr::copy_nonoverlapping(
+                    bmp.pixels.as_ptr(),
+                    self.dib_bits as *mut u8,
+                    bmp.pixels.len(),
+                );
+                self.dirty = false;
+            }
+            let screen = GetDC(None);
+            let mut pt_dst = POINT { x: self.x, y: self.y };
+            let size = SIZE { cx: self.dib_w as i32, cy: self.dib_h as i32 };
+            let pt_src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: 0,
+                BlendFlags: 0,
+                SourceConstantAlpha: self.alpha,
+                AlphaFormat: 1,
+            };
+            let _ = UpdateLayeredWindow(
+                self.hwnd,
+                screen,
+                Some(&pt_dst),
+                Some(&size),
+                HDC(self.dc as *mut _),
+                Some(&pt_src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
             ReleaseDC(None, screen);
         }
     }
@@ -487,7 +545,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
-        WM_MOUSELEAVE => {
+        // 0x02A3 = WM_MOUSELEAVE。这里不能用 windows 常量名：
+        // 该名字在本作用域解析不到常量时会被当成"变量绑定模式"，匹配一切消息，
+        // 把后面的 WM_LBUTTONDOWN / WM_LBUTTONUP / WM_CLOSE 全变成死代码（点击无反应）。
+        0x02A3 => {
             if let Some(st) = state_of(hwnd) {
                 st.hover = false;
                 st.reset_expire();
@@ -497,7 +558,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONDOWN => {
             if let Some(st) = state_of(hwnd) {
-                crate::config::log(&format!("LBUTTONDOWN preview={}", st.preview));
                 if st.preview {
                     let mut pt = POINT::default();
                     let _ = GetCursorPos(&mut pt);
@@ -519,6 +579,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         }
                     }
                 } else {
+                    crate::config::log("卡片抬起：唤出微信");
                     let mut pt = POINT::default();
                     let _ = GetCursorPos(&mut pt);
                     let lx = pt.x - st.x;
@@ -630,58 +691,57 @@ impl Manager {
         st.slide_in(46);
     }
 
-    /// 按配置贴角落或自定义位置，纵向堆叠（步进 = 卡片高度 + gap）
+    /// 贴在配置的角落，纵向堆叠（步进 = 卡片高度 + gap）
     pub fn place(&mut self, animate: bool) {
-        let (pos, corner, gap) = {
+        let (corner, gap) = {
             let cfg = self.cfg.borrow();
-            (cfg.toast_pos(), cfg.corner(), cfg.gap())
+            (cfg.corner(), cfg.gap())
         };
         let scr = work_area();
-        let at_top = match pos {
-            Some((_, y)) => y < scr.top + (scr.bottom - scr.top) / 2,
-            None => corner.starts_with("top"),
-        };
+        let at_top = corner.starts_with("top");
+        let at_left = corner.ends_with("left");
 
         let mut list: Vec<*mut ToastState> = Vec::new();
+        let mut preview: Option<*mut ToastState> = None;
         let mut preview_h = 0;
         each_toast(|t| {
             if t.preview && !t.closing {
                 // 设置界面打开时预览卡常驻，真实卡片往下让位，避免互相盖住
+                preview = Some(t as *mut ToastState);
                 preview_h = t.style.height + gap;
             }
             if !t.closing && !t.preview {
                 list.push(t as *mut ToastState);
             }
         });
+
+        // 预览卡跟着角落走
+        if let Some(p) = preview {
+            let st = unsafe { &mut *p };
+            let (w, h) = (st.style.win_w(), st.style.win_h());
+            let x = if at_left { scr.left + 4 } else { scr.right - w - 4 };
+            let y = if at_top { scr.top + 4 } else { scr.bottom - h - 4 };
+            st.move_to(x, y, animate);
+        }
+
         if list.is_empty() {
             return;
         }
 
         let first_w = unsafe { (*list[0]).style.win_w() };
-        let base_x = match pos {
-            Some((x, _)) => x,
-            None => scr.right - first_w - 4,
-        };
+        let base_x = if at_left { scr.left + 4 } else { scr.right - first_w - 4 };
 
         let n = list.len() as i32;
         for (i, p) in list.iter().enumerate() {
             let st = unsafe { &mut **p };
             let i = i as i32;
-            let (x, y) = match pos {
-                Some((_, y0)) => {
-                    if at_top {
-                        (base_x, y0 + i * (st.style.height + gap))
-                    } else {
-                        (base_x, y0 - i * (st.style.height + gap))
-                    }
-                }
-                None => {
-                    if at_top {
-                        (base_x, scr.top + 4 + preview_h + i * (st.style.height + gap))
-                    } else {
-                        (base_x, scr.bottom - 4 - preview_h - st.style.win_h() - (n - 1 - i) * (st.style.height + gap))
-                    }
-                }
+            let (x, y) = if at_top {
+                (base_x, scr.top + 4 + preview_h + i * (st.style.height + gap))
+            } else {
+                (
+                    base_x,
+                    scr.bottom - 4 - preview_h - st.style.win_h() - (n - 1 - i) * (st.style.height + gap),
+                )
             };
             st.move_to(x, y, animate);
         }
@@ -722,3 +782,5 @@ impl Manager {
         }
     }
 }
+
+

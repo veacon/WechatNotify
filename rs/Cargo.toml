@@ -1,6 +1,6 @@
 [package]
 name = "wechat-notify"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "微信通知 - 微信新消息桌面提醒（原生实现）"
 
@@ -41,3 +41,4 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+

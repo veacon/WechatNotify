@@ -112,8 +112,15 @@ fn newer(remote: &str, local: &str) -> bool {
 
 /// 后台线程检测更新，结果用 MessageBox 提示
 pub fn check(hwnd: HWND) {
-    let _ = hwnd;
-    std::thread::spawn(|| {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    // 连点只跑一次，避免多个对话框叠在一起
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let owner_raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let owner = windows::Win32::Foundation::HWND(owner_raw as *mut _);
         let local = crate::winutil::ver_str();
         let cfg = crate::config::Config::load();
         // 先按设置里的加速前缀试，再走直连与备用镜像
@@ -146,8 +153,9 @@ pub fn check(hwnd: HWND) {
             unsafe {
                 let t = wide("无法连接 GitHub（直连与加速前缀都失败），请检查网络后重试。");
                 let c = wide("检测更新");
-                MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONINFORMATION);
+                MessageBoxW(owner, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONINFORMATION);
             }
+            BUSY.store(false, Ordering::SeqCst);
             return;
         };
         log(&format!("检测更新：本地 {} 远端 {}", local, tag));
@@ -158,7 +166,7 @@ pub fn check(hwnd: HWND) {
                     tag, local
                 ));
                 let c = wide("发现新版本");
-                let r = MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_YESNO | MB_ICONINFORMATION);
+                let r = MessageBoxW(owner, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_YESNO | MB_ICONINFORMATION);
                 if r == windows::Win32::UI::WindowsAndMessaging::IDYES {
                     let prefix = if cfg.use_proxy() { cfg.proxy_prefix() } else { String::new() };
                     let full = format!("{}{}", prefix, RELEASES);
@@ -169,9 +177,10 @@ pub fn check(hwnd: HWND) {
             } else {
                 let t = wide(&format!("已是最新版本 {}。", local));
                 let c = wide("检测更新");
-                MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONINFORMATION);
+                MessageBoxW(owner, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONINFORMATION);
             }
         }
+        BUSY.store(false, Ordering::SeqCst);
         let _ = MAX_PATH;
     });
 }

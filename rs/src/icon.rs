@@ -19,26 +19,42 @@ fn render_bitmap(size: u32) -> Option<Bitmap> {
     let s = size as f32;
     let bmp = Bitmap::new(size, size)?;
 
-    // 灰底圆角方块
-    let bg = Path::rounded_rect(0.0, 0.0, s, s, s * 0.22)?;
-    let bg_brush = Brush::solid(argb(255, 142, 146, 152))?;
-    bmp.fill_path(&bg_brush, &bg);
+    // 黑色圆角方形底
+    let bg = Path::rounded_rect(0.0, 0.0, s, s, s * 0.225)?;
+    let ink = Brush::solid(argb(255, 18, 18, 20))?;
+    bmp.fill_path(&ink, &bg);
 
-    // 中间红色圆形气泡
-    let d = s * 0.60;
-    let cx = (s - d) / 2.0;
-    let cy = (s - d) / 2.0;
-    let circle = Path::rounded_rect(cx, cy, d, d, d / 2.0)?;
-    let red = Brush::solid(argb(255, 250, 81, 81))?;
-    bmp.fill_path(&red, &circle);
-
-    // 白色「1」
-    let fam = FontFamily::named("Microsoft YaHei UI")
-        .or_else(|| FontFamily::named("Arial"))?;
-    let font = make_font(&fam, s * 0.42, true)?;
-    let fmt = StringFormat::new(STRING_ALIGN_CENTER, STRING_LINE_ALIGN_CENTER, 0)?;
+    // 中间白色通知卡片
+    let cw = s * 0.62;
+    let ch = s * 0.42;
+    let cx = (s - cw) / 2.0;
+    let cy = (s - ch) / 2.0;
+    let card = Path::rounded_rect(cx, cy, cw, ch, s * 0.105)?;
     let white = Brush::solid(argb(255, 255, 255, 255))?;
-    bmp.draw_text("1", &font, RectF::new(cx, cy - s * 0.03, d, d), &fmt, &white);
+    bmp.fill_path(&white, &card);
+
+    // 卡片左侧头像方块（挖空成底色）
+    let av = s * 0.135;
+    let ax = cx + s * 0.055;
+    let ay = cy + (ch - av) / 2.0;
+    let avp = Path::rounded_rect(ax, ay, av, av, av * 0.30)?;
+    bmp.fill_path(&ink, &avp);
+
+    // 卡片右侧两行文字线（16px 太小，省略）
+    if s >= 24.0 {
+        let t = (s * 0.028).max(1.0);
+        let lx = ax + av + s * 0.048;
+        let l1 = cw * 0.42;
+        let l2 = cw * 0.32;
+        let y1 = cy + ch * 0.34 - t / 2.0;
+        let y2 = cy + ch * 0.66 - t / 2.0;
+        if let Some(p) = Path::rounded_rect(lx, y1, l1, t, t / 2.0) {
+            bmp.fill_path(&ink, &p);
+        }
+        if let Some(p) = Path::rounded_rect(lx, y2, l2, t, t / 2.0) {
+            bmp.fill_path(&ink, &p);
+        }
+    }
     Some(bmp)
 }
 
