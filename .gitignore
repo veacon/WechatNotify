@@ -1,24 +1,6 @@
-# ---- Python / 构建产物
-.venv/
-build/
-dist/
-*.spec
+/target
+/dist
+/screenshots
+/.venv
 __pycache__/
-*.pyc
-*.pyo
-
-# ---- 运行期数据
-*.log
-@AutomationLog.txt
-config.json
-known_groups.json
-gate_cache.json
-avatars/
-
-# ---- 大体积与临时素材
-assets/icon_raw.png
-demo_toast.png
-screenshots/
-gen_assets.py
-*.exe
-*.pdb
+*.spec
